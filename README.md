@@ -18,7 +18,7 @@ An interactive quiz to test your ability to distinguish between correlation and 
 1. A visitor gets 10 random questions, 5 causal and 5 correlation ones, from `shared/data/questions.json`.
 2. For each question they set their confidence and choose "Causal relationship" or "Just correlation".
 3. After the last question they estimate how many answers were correct.
-4. The result is saved in the browser and sent to `POST /api/submit-results`. The endpoint appends it to `results/<anonymous id>.json` in a new branch and opens a pull request.
+4. The result is saved in the browser and sent to `POST /api/submit-results`. The endpoint commits it to `results/<anonymous id>.json` on the `data` branch and retries when another submission was faster.
 5. `GET /api/get-stats` returns all results that were merged into the `results/` folder and `GET /api/question-difficulty` ranks the questions by their error rate, weighted by the number of attempts.
 
 ## Development
@@ -63,7 +63,7 @@ i18n/locales/   English and German messages
 server/api/     the three endpoints
 server/utils/   GitHub storage and request validation
 shared/         quiz and statistics logic, constants, questions
-results/        one JSON file per device (in the GitHub repository)
+results/        one JSON file per device (written to the `data` branch)
 test/           unit, component and end-to-end tests
 ```
 
