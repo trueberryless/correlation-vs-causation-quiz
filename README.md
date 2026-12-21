@@ -42,7 +42,7 @@ PUBLIC_REPO_OWNER=trueberryless
 PUBLIC_REPO_NAME=correlation-vs-causation-quiz
 ```
 
-The token is only used on the server. Requests are validated with Zod: one result per request, an anonymous id of 10 to 40 characters (letters, digits, `_` and `-`) and the value ranges of the quiz.
+The token is only used on the server. Requests are validated with Zod: one result per request, an anonymous id of 10 to 40 characters (letters, digits, `_` and `-`) and the value ranges of the quiz. Each IP address and each anonymous id can submit 5 times per minute, counted in the memory of every server instance.
 
 ### Commands
 
@@ -61,7 +61,7 @@ The token is only used on the server. Requests are validated with Zod: one resul
 app/            pages, components and the quiz composable
 i18n/locales/   English and German messages
 server/api/     the three endpoints
-server/utils/   GitHub storage and request validation
+server/utils/   GitHub storage, caching, rate limiting and request validation
 shared/         quiz and statistics logic, constants, questions
 results/        one JSON file per device (written to the `data` branch)
 test/           unit, component and end-to-end tests

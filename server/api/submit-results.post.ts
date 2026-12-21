@@ -1,4 +1,16 @@
+const RATE_LIMIT = { limit: 5, windowMs: 60_000 }
+
+const ipLimiter = createRateLimiter(RATE_LIMIT)
+const userLimiter = createRateLimiter(RATE_LIMIT)
+
 export default defineEventHandler(async (event) => {
+  function rejectRateLimited(retryAfter: number) {
+    setResponseStatus(event, 429)
+    setHeader(event, 'Retry-After', retryAfter)
+
+    return { error: 'Too many requests', success: false }
+  }
+
   const config = getGitHubConfig()
 
   if (!config.token) {
@@ -7,12 +19,25 @@ export default defineEventHandler(async (event) => {
     return { error: 'GitHub token not configured', success: false }
   }
 
+  const ip = getRequestHeader(event, 'x-nf-client-connection-ip') ?? getRequestIP(event) ?? 'unknown'
+  const ipRetryAfter = ipLimiter.consume(ip)
+
+  if (ipRetryAfter > 0) {
+    return rejectRateLimited(ipRetryAfter)
+  }
+
   const parsed = submitResultsSchema.safeParse(await readBody(event).catch(() => undefined))
 
   if (!parsed.success) {
     setResponseStatus(event, 400)
 
     return { error: 'Invalid request body', success: false }
+  }
+
+  const userRetryAfter = userLimiter.consume(parsed.data.userId)
+
+  if (userRetryAfter > 0) {
+    return rejectRateLimited(userRetryAfter)
   }
 
   try {
