@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 
-import { submitResultsSchema } from '../../server/utils/validation'
+import { MAX_BODY_BYTES, submitResultsSchema } from '../../server/utils/validation'
 
 const result = {
   answers: [{ confidence: 80, correct: true, questionId: 1 }],
@@ -12,6 +12,17 @@ const result = {
   total: 10,
 }
 const body = { results: [result], userId: 'V1StGXR8_Z5jdHi6B-myT' }
+
+describe('MAX_BODY_BYTES', () => {
+  test('leaves room for a complete quiz', () => {
+    const answer = { confidence: 100, correct: false, questionId: 1000 }
+    const answers = Array.from({ length: 10 }, () => answer)
+    const submission = { results: [{ ...result, answers }], userId: 'x'.repeat(40) }
+
+    expect(submitResultsSchema.safeParse(submission).success).toBe(true)
+    expect(Buffer.byteLength(JSON.stringify(submission))).toBeLessThan(MAX_BODY_BYTES / 2)
+  })
+})
 
 describe('submitResultsSchema', () => {
   test('accepts a valid submission', () => {

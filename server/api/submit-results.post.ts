@@ -4,6 +4,12 @@ const ipLimiter = createRateLimiter(RATE_LIMIT)
 const userLimiter = createRateLimiter(RATE_LIMIT)
 
 export default defineEventHandler(async (event) => {
+  function rejectTooLarge() {
+    setResponseStatus(event, 413)
+
+    return { error: 'Request body too large', success: false }
+  }
+
   function rejectRateLimited(retryAfter: number) {
     setResponseStatus(event, 429)
     setHeader(event, 'Retry-After', retryAfter)
@@ -24,6 +30,16 @@ export default defineEventHandler(async (event) => {
 
   if (ipRetryAfter > 0) {
     return rejectRateLimited(ipRetryAfter)
+  }
+
+  if (Number(getRequestHeader(event, 'content-length')) > MAX_BODY_BYTES) {
+    return rejectTooLarge()
+  }
+
+  const rawBody = await readRawBody(event, false).catch(() => undefined)
+
+  if (rawBody && rawBody.byteLength > MAX_BODY_BYTES) {
+    return rejectTooLarge()
   }
 
   const parsed = submitResultsSchema.safeParse(await readBody(event).catch(() => undefined))

@@ -2,6 +2,8 @@ import { z } from 'zod'
 
 import { MAX_CONFIDENCE, MIN_CONFIDENCE, QUESTIONS_PER_QUIZ } from '../../shared/constants'
 
+export const MAX_BODY_BYTES = 4096
+
 const answerSchema = z.object({
   confidence: z.number().min(MIN_CONFIDENCE).max(MAX_CONFIDENCE),
   correct: z.boolean(),
