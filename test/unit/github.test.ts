@@ -70,6 +70,18 @@ describe('helpers', () => {
 })
 
 describe('fetchAllResults', () => {
+  const listingUrl = '/contents/results?ref=head-sha'
+
+  function stubGitHub(respond: (url: string) => Response) {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
+      url.endsWith('/git/ref/heads/data') ? json({ object: { sha: 'head-sha' } }) : respond(url),
+    )
+
+    vi.stubGlobal('fetch', fetchMock)
+
+    return fetchMock
+  }
+
   test('returns nothing without a token', async () => {
     const fetchMock = vi.fn()
 
@@ -80,27 +92,24 @@ describe('fetchAllResults', () => {
   })
 
   test('collects the results of all json files', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (url: string) => {
-        if (url.endsWith('/contents/results')) {
-          return json([
-            { download_url: 'https://raw.example/a.json', name: 'a.json', type: 'file' },
-            { download_url: 'https://raw.example/b.json', name: 'b.json', type: 'file' },
-            { download_url: 'https://raw.example/readme.md', name: 'readme.md', type: 'file' },
-            { download_url: null, name: 'c.json', type: 'file' },
-            { download_url: 'https://raw.example/dir', name: 'dir.json', type: 'dir' },
-          ])
-        }
+    stubGitHub((url) => {
+      if (url.endsWith(listingUrl)) {
+        return json([
+          { download_url: 'https://raw.example/a.json', name: 'a.json', type: 'file' },
+          { download_url: 'https://raw.example/b.json', name: 'b.json', type: 'file' },
+          { download_url: 'https://raw.example/readme.md', name: 'readme.md', type: 'file' },
+          { download_url: null, name: 'c.json', type: 'file' },
+          { download_url: 'https://raw.example/dir', name: 'dir.json', type: 'dir' },
+        ])
+      }
 
-        return url.endsWith('a.json')
-          ? json([result])
-          : json([
-              { ...result, correct: 1 },
-              { ...result, correct: 2 },
-            ])
-      }),
-    )
+      return url.endsWith('a.json')
+        ? json([result])
+        : json([
+            { ...result, correct: 1 },
+            { ...result, correct: 2 },
+          ])
+    })
 
     const results = await fetchAllResults(config)
 
@@ -108,46 +117,39 @@ describe('fetchAllResults', () => {
   })
 
   test('sends the token to the GitHub API', async () => {
-    const fetchMock = vi.fn(async () => json([]))
+    const fetchMock = stubGitHub(() => json([]))
 
-    vi.stubGlobal('fetch', fetchMock)
     await fetchAllResults(config)
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.github.com/repos/owner/repository/contents/results',
+      'https://api.github.com/repos/owner/repository/contents/results?ref=head-sha',
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer token' }) }),
     )
   })
 
   test('returns nothing when the folder cannot be listed', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => json({ message: 'Not Found' }, 404)),
-    )
+    stubGitHub(() => json({ message: 'Not Found' }, 404))
 
     expect(await fetchAllResults(config)).toEqual([])
   })
 
   test('skips files that cannot be downloaded', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (url: string) => {
-        if (url.endsWith('/contents/results')) {
-          return json([
-            { download_url: 'https://raw.example/ok.json', name: 'ok.json', type: 'file' },
-            { download_url: 'https://raw.example/broken.json', name: 'broken.json', type: 'file' },
-            { download_url: 'https://raw.example/missing.json', name: 'missing.json', type: 'file' },
-          ])
-        }
+    stubGitHub((url) => {
+      if (url.endsWith(listingUrl)) {
+        return json([
+          { download_url: 'https://raw.example/ok.json', name: 'ok.json', type: 'file' },
+          { download_url: 'https://raw.example/broken.json', name: 'broken.json', type: 'file' },
+          { download_url: 'https://raw.example/missing.json', name: 'missing.json', type: 'file' },
+        ])
+      }
 
-        if (url.endsWith('broken.json')) {
-          throw new Error('network')
-        }
+      if (url.endsWith('broken.json')) {
+        throw new Error('network')
+      }
 
-        return url.endsWith('ok.json') ? json([result]) : json({}, 404)
-      }),
-    )
+      return url.endsWith('ok.json') ? json([result]) : json({}, 404)
+    })
 
     expect(await fetchAllResults(config)).toEqual([result])
   })

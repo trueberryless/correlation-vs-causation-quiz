@@ -19,7 +19,7 @@ An interactive quiz to test your ability to distinguish between correlation and 
 2. For each question they set their confidence and choose "Causal relationship" or "Just correlation".
 3. After the last question they estimate how many answers were correct.
 4. The result is saved in the browser and sent to `POST /api/submit-results`. The endpoint commits it to `results/<anonymous id>.json` on the `data` branch and retries when another submission was faster.
-5. `GET /api/get-stats` returns all results that were merged into the `results/` folder and `GET /api/question-difficulty` ranks the questions by their error rate, weighted by the number of attempts.
+5. `GET /api/get-stats` returns all results from the `data` branch, cached for 5 minutes, and `GET /api/question-difficulty` ranks the questions by their error rate, weighted by the number of attempts.
 
 ## Development
 

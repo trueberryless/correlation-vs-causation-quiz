@@ -73,7 +73,10 @@ export async function fetchAllResults(config: GitHubConfig) {
   }
 
   try {
-    const response = await createClient(config).get(`contents/${RESULTS_FOLDER}`)
+    const client = createClient(config)
+    // Downloads from a branch URL are cached by GitHub, downloads from a commit URL are always current.
+    const headSha = await getDataBranchSha(client)
+    const response = await client.get(`contents/${RESULTS_FOLDER}?ref=${headSha}`)
 
     if (!response.ok) {
       return []
