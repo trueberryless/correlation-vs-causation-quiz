@@ -1,13 +1,11 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import {
-  createBranchName,
-  createPullRequestText,
   decodeResults,
-  encodeResults,
   fetchAllResults,
   getGitHubConfig,
   getResultsFilePath,
+  serializeResults,
   submitResults,
 } from '../../server/utils/github'
 import type { QuizResult } from '../../shared/types'
@@ -28,7 +26,12 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status })
 }
 
+function encode(results: QuizResult[]) {
+  return Buffer.from(serializeResults(results)).toString('base64')
+}
+
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
@@ -62,22 +65,23 @@ describe('helpers', () => {
   })
 
   test('round-trips results through base64', () => {
-    expect(decodeResults(encodeResults([result]))).toEqual([result])
-  })
-
-  test('names branches after the user and the time', () => {
-    expect(createBranchName(userId, 123)).toBe(`results-${userId}-123`)
-  })
-
-  test('describes the pull request', () => {
-    expect(createPullRequestText(userId, result)).toEqual({
-      body: 'Automated quiz result submission\n\nUser: V1StGXR8...\nScore: 7/10\nAverage Confidence: 82.5%\nEstimate: 6',
-      title: 'Quiz Results: 7/10 correct (70.0%)',
-    })
+    expect(decodeResults(encode([result]))).toEqual([result])
   })
 })
 
 describe('fetchAllResults', () => {
+  const listingUrl = '/contents/results?ref=head-sha'
+
+  function stubGitHub(respond: (url: string) => Response) {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
+      url.endsWith('/git/ref/heads/data') ? json({ object: { sha: 'head-sha' } }) : respond(url),
+    )
+
+    vi.stubGlobal('fetch', fetchMock)
+
+    return fetchMock
+  }
+
   test('returns nothing without a token', async () => {
     const fetchMock = vi.fn()
 
@@ -88,27 +92,24 @@ describe('fetchAllResults', () => {
   })
 
   test('collects the results of all json files', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (url: string) => {
-        if (url.endsWith('/contents/results')) {
-          return json([
-            { download_url: 'https://raw.example/a.json', name: 'a.json', type: 'file' },
-            { download_url: 'https://raw.example/b.json', name: 'b.json', type: 'file' },
-            { download_url: 'https://raw.example/readme.md', name: 'readme.md', type: 'file' },
-            { download_url: null, name: 'c.json', type: 'file' },
-            { download_url: 'https://raw.example/dir', name: 'dir.json', type: 'dir' },
-          ])
-        }
+    stubGitHub((url) => {
+      if (url.endsWith(listingUrl)) {
+        return json([
+          { download_url: 'https://raw.example/a.json', name: 'a.json', type: 'file' },
+          { download_url: 'https://raw.example/b.json', name: 'b.json', type: 'file' },
+          { download_url: 'https://raw.example/readme.md', name: 'readme.md', type: 'file' },
+          { download_url: null, name: 'c.json', type: 'file' },
+          { download_url: 'https://raw.example/dir', name: 'dir.json', type: 'dir' },
+        ])
+      }
 
-        return url.endsWith('a.json')
-          ? json([result])
-          : json([
-              { ...result, correct: 1 },
-              { ...result, correct: 2 },
-            ])
-      }),
-    )
+      return url.endsWith('a.json')
+        ? json([result])
+        : json([
+            { ...result, correct: 1 },
+            { ...result, correct: 2 },
+          ])
+    })
 
     const results = await fetchAllResults(config)
 
@@ -116,46 +117,39 @@ describe('fetchAllResults', () => {
   })
 
   test('sends the token to the GitHub API', async () => {
-    const fetchMock = vi.fn(async () => json([]))
+    const fetchMock = stubGitHub(() => json([]))
 
-    vi.stubGlobal('fetch', fetchMock)
     await fetchAllResults(config)
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.github.com/repos/owner/repository/contents/results',
+      'https://api.github.com/repos/owner/repository/contents/results?ref=head-sha',
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer token' }) }),
     )
   })
 
   test('returns nothing when the folder cannot be listed', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => json({ message: 'Not Found' }, 404)),
-    )
+    stubGitHub(() => json({ message: 'Not Found' }, 404))
 
     expect(await fetchAllResults(config)).toEqual([])
   })
 
   test('skips files that cannot be downloaded', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (url: string) => {
-        if (url.endsWith('/contents/results')) {
-          return json([
-            { download_url: 'https://raw.example/ok.json', name: 'ok.json', type: 'file' },
-            { download_url: 'https://raw.example/broken.json', name: 'broken.json', type: 'file' },
-            { download_url: 'https://raw.example/missing.json', name: 'missing.json', type: 'file' },
-          ])
-        }
+    stubGitHub((url) => {
+      if (url.endsWith(listingUrl)) {
+        return json([
+          { download_url: 'https://raw.example/ok.json', name: 'ok.json', type: 'file' },
+          { download_url: 'https://raw.example/broken.json', name: 'broken.json', type: 'file' },
+          { download_url: 'https://raw.example/missing.json', name: 'missing.json', type: 'file' },
+        ])
+      }
 
-        if (url.endsWith('broken.json')) {
-          throw new Error('network')
-        }
+      if (url.endsWith('broken.json')) {
+        throw new Error('network')
+      }
 
-        return url.endsWith('ok.json') ? json([result]) : json({}, 404)
-      }),
-    )
+      return url.endsWith('ok.json') ? json([result]) : json({}, 404)
+    })
 
     expect(await fetchAllResults(config)).toEqual([result])
   })
@@ -172,89 +166,189 @@ describe('fetchAllResults', () => {
 })
 
 describe('submitResults', () => {
+  const submission = { results: [result], userId }
+  const filePath = `results/${userId}.json`
+
   function createGitHub({
-    existing,
+    concurrentWrites = [],
+    conflictStatus = 422,
+    existing = {},
     failAt,
-    failMethod,
-  }: { existing?: QuizResult[]; failAt?: string; failMethod?: string } = {}) {
-    const calls: { body: Record<string, unknown> | undefined; method: string; url: string }[] = []
+  }: {
+    concurrentWrites?: { path: string; results: QuizResult[] }[]
+    conflictStatus?: number
+    existing?: Record<string, QuizResult[]>
+    failAt?: string
+  } = {}) {
+    const calls: string[] = []
+    const pendingWrites = [...concurrentWrites]
+    const commits = new Map([['commit-0', { files: existing, parent: '' }]])
+    const trees = new Map<string, Record<string, QuizResult[]>>()
+    const branch = { sha: 'commit-0' }
+
+    function addCommit(files: Record<string, QuizResult[]>, parent: string) {
+      const sha = `commit-${commits.size}`
+
+      commits.set(sha, { files, parent })
+
+      return sha
+    }
 
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init: { body?: string; method?: string } = {}) => {
         const path = url.replace('https://api.github.com/repos/owner/repository/', '')
+        const call = `${init.method ?? 'GET'} ${path}`
+        const body = init.body ? JSON.parse(init.body) : undefined
 
-        calls.push({ body: init.body ? JSON.parse(init.body) : undefined, method: init.method ?? 'GET', url: path })
+        calls.push(call)
 
-        if (failAt === path && (!failMethod || failMethod === (init.method ?? 'GET'))) {
+        if (failAt && call.startsWith(failAt)) {
           return json({ message: 'failed' }, 500)
         }
 
-        if (path.startsWith('contents/') && !init.method) {
-          return existing ? json({ content: encodeResults(existing), sha: 'old-sha' }) : json({}, 404)
+        if (call === 'GET git/ref/heads/data') {
+          return json({ object: { sha: branch.sha } })
         }
 
-        return path === 'git/refs/heads/main' ? json({ object: { sha: 'main-sha' } }) : json({})
+        if (call.startsWith('GET git/commits/')) {
+          return json({ tree: { sha: `tree-of-${path.split('/').at(-1)}` } })
+        }
+
+        if (call.startsWith('GET contents/')) {
+          const [file, ref] = path.replace('contents/', '').split('?ref=') as [string, string]
+          const results = commits.get(ref)?.files[file]
+
+          return results ? json({ content: encode(results) }) : json({}, 404)
+        }
+
+        if (call === 'POST git/trees') {
+          const sha = `tree-${trees.size}`
+          const [{ content, path: file }] = body.tree
+
+          trees.set(sha, {
+            ...commits.get(body.base_tree.replace('tree-of-', ''))?.files,
+            [file]: JSON.parse(content),
+          })
+
+          return json({ sha }, 201)
+        }
+
+        if (call === 'POST git/commits') {
+          return json({ sha: addCommit(trees.get(body.tree)!, body.parents[0]) }, 201)
+        }
+
+        const write = pendingWrites.shift()
+
+        if (write) {
+          const { files } = commits.get(branch.sha)!
+
+          branch.sha = addCommit(
+            { ...files, [write.path]: [...(files[write.path] ?? []), ...write.results] },
+            branch.sha,
+          )
+        }
+
+        if (commits.get(body.sha)?.parent !== branch.sha) {
+          return json({ message: 'Update is not a fast forward' }, conflictStatus)
+        }
+
+        branch.sha = body.sha
+
+        return json({})
       }),
     )
 
-    return calls
+    return { calls, getFiles: () => commits.get(branch.sha)!.files }
   }
 
-  const submission = { results: [result], userId }
+  function createConcurrentWrites(count: number, path = 'results/someone-else.json') {
+    return Array.from({ length: count }, (_, index) => ({ path, results: [{ ...result, correct: index }] }))
+  }
 
-  test('creates a branch, a file and a pull request', async () => {
-    vi.spyOn(Date, 'now').mockReturnValue(1000)
-    const calls = createGitHub()
+  test('commits to the data branch without a new branch or pull request', async () => {
+    const { calls, getFiles } = createGitHub()
 
     await submitResults(config, submission)
 
-    expect(calls.map(({ method, url }) => `${method} ${url}`)).toEqual([
-      `GET contents/results/${userId}.json`,
-      'GET git/refs/heads/main',
-      'POST git/refs',
-      `PUT contents/results/${userId}.json`,
-      'POST pulls',
+    expect(calls).toEqual([
+      'GET git/ref/heads/data',
+      'GET git/commits/commit-0',
+      `GET contents/${filePath}?ref=commit-0`,
+      'POST git/trees',
+      'POST git/commits',
+      'PATCH git/refs/heads/data',
     ])
-    expect(calls[2]?.body).toEqual({ ref: `refs/heads/results-${userId}-1000`, sha: 'main-sha' })
-    expect(calls[3]?.body).toMatchObject({
-      branch: `results-${userId}-1000`,
-      message: 'Add quiz results for user V1StGXR8',
-    })
-    expect(calls[3]?.body).not.toHaveProperty('sha')
-    expect(calls[4]?.body).toMatchObject({
-      base: 'main',
-      head: `results-${userId}-1000`,
-      title: 'Quiz Results: 7/10 correct (70.0%)',
+    expect(getFiles()).toEqual({ [filePath]: [result] })
+  })
+
+  test('appends to the results of the user and keeps the other files', async () => {
+    const other = { 'results/someone-else.json': [result] }
+    const { getFiles } = createGitHub({ existing: { ...other, [filePath]: [{ ...result, correct: 3 }] } })
+
+    await submitResults(config, submission)
+
+    expect(getFiles()).toEqual({ ...other, [filePath]: [{ ...result, correct: 3 }, result] })
+  })
+
+  test.each([409, 422])('retries from the new head after a %i conflict', async (conflictStatus) => {
+    vi.useFakeTimers()
+    const concurrentWrites = [...createConcurrentWrites(1), ...createConcurrentWrites(1, filePath)]
+    const { getFiles } = createGitHub({ concurrentWrites, conflictStatus })
+
+    await Promise.all([submitResults(config, submission), vi.runAllTimersAsync()])
+
+    expect(getFiles()).toEqual({
+      'results/someone-else.json': [{ ...result, correct: 0 }],
+      [filePath]: [{ ...result, correct: 0 }, result],
     })
   })
 
-  test('appends to the results of the user', async () => {
-    const calls = createGitHub({ existing: [{ ...result, correct: 3 }] })
+  test('succeeds on the fifth attempt', async () => {
+    vi.useFakeTimers()
+    const { getFiles } = createGitHub({ concurrentWrites: createConcurrentWrites(4) })
 
-    await submitResults(config, submission)
+    await Promise.all([submitResults(config, submission), vi.runAllTimersAsync()])
 
-    const put = calls.find(({ method }) => method === 'PUT')
+    expect(getFiles()[filePath]).toEqual([result])
+  })
 
-    expect(put?.body).toMatchObject({ sha: 'old-sha' })
-    expect(decodeResults(put?.body?.['content'] as string).map(({ correct }) => correct)).toEqual([3, 7])
+  test('gives up after five conflicts', async () => {
+    vi.useFakeTimers()
+    const { calls, getFiles } = createGitHub({ concurrentWrites: createConcurrentWrites(5) })
+
+    await Promise.all([
+      expect(submitResults(config, submission)).rejects.toThrow('after 5 attempts'),
+      vi.runAllTimersAsync(),
+    ])
+
+    expect(calls.filter((call) => call.startsWith('PATCH'))).toHaveLength(5)
+    expect(getFiles()).not.toHaveProperty([filePath])
+  })
+
+  test('waits with growing jitter between the attempts', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+
+    createGitHub({ concurrentWrites: createConcurrentWrites(4) })
+    await Promise.all([submitResults(config, submission), vi.runAllTimersAsync()])
+
+    expect(setTimeoutSpy.mock.calls.map(([, delay]) => delay)).toEqual([100, 200, 400, 800])
   })
 
   test.each([
-    ['git/refs/heads/main', 'GET', 'Failed to get main branch'],
-    ['git/refs', 'POST', 'Failed to create branch'],
-    [`contents/results/${userId}.json`, 'PUT', 'Failed to update file'],
-  ])('fails when %s fails', async (failAt, failMethod, message) => {
+    ['GET git/ref/heads/data', 'Failed to get the data branch'],
+    ['GET git/commits/', 'Failed to get the latest commit'],
+    ['GET contents/', 'Failed to get the existing results'],
+    ['POST git/trees', 'Failed to create tree'],
+    ['POST git/commits', 'Failed to create commit'],
+    ['PATCH git/refs/heads/data', 'Failed to update the data branch'],
+  ])('fails without a retry when %s fails', async (failAt, message) => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    createGitHub({ failAt, failMethod })
+    const { calls } = createGitHub({ failAt })
 
     await expect(submitResults(config, submission)).rejects.toThrow(message)
-  })
-
-  test('succeeds even when the pull request cannot be created', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    createGitHub({ failAt: 'pulls' })
-
-    await expect(submitResults(config, submission)).resolves.toBeUndefined()
+    expect(calls.filter((call) => call.startsWith(failAt))).toHaveLength(1)
   })
 })

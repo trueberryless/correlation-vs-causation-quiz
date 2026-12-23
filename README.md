@@ -18,8 +18,8 @@ An interactive quiz to test your ability to distinguish between correlation and 
 1. A visitor gets 10 random questions, 5 causal and 5 correlation ones, from `shared/data/questions.json`.
 2. For each question they set their confidence and choose "Causal relationship" or "Just correlation".
 3. After the last question they estimate how many answers were correct.
-4. The result is saved in the browser and sent to `POST /api/submit-results`. The endpoint appends it to `results/<anonymous id>.json` in a new branch and opens a pull request.
-5. `GET /api/get-stats` returns all results that were merged into the `results/` folder and `GET /api/question-difficulty` ranks the questions by their error rate, weighted by the number of attempts.
+4. The result is saved in the browser and sent to `POST /api/submit-results`. The endpoint commits it to `results/<anonymous id>.json` on the `data` branch and retries when another submission was faster.
+5. `GET /api/get-stats` returns all results from the `data` branch, cached for 5 minutes, and `GET /api/question-difficulty` ranks the questions by their error rate, weighted by the number of attempts.
 
 ## Development
 
@@ -42,7 +42,7 @@ PUBLIC_REPO_OWNER=trueberryless
 PUBLIC_REPO_NAME=correlation-vs-causation-quiz
 ```
 
-The token is only used on the server. Requests are validated with Zod: one result per request, an anonymous id of 10 to 40 characters (letters, digits, `_` and `-`) and the value ranges of the quiz.
+The token is only used on the server. Requests are limited to 4 KB and validated with Zod: one result per request, an anonymous id of 10 to 40 characters (letters, digits, `_` and `-`) and the value ranges of the quiz. Each IP address and each anonymous id can submit 5 times per minute, counted in the memory of every server instance.
 
 ### Commands
 
@@ -61,9 +61,9 @@ The token is only used on the server. Requests are validated with Zod: one resul
 app/            pages, components and the quiz composable
 i18n/locales/   English and German messages
 server/api/     the three endpoints
-server/utils/   GitHub storage and request validation
+server/utils/   GitHub storage, caching, rate limiting and request validation
 shared/         quiz and statistics logic, constants, questions
-results/        one JSON file per device (in the GitHub repository)
+results/        one JSON file per device (written to the `data` branch)
 test/           unit, component and end-to-end tests
 ```
 

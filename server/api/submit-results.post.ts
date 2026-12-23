@@ -1,4 +1,22 @@
+const RATE_LIMIT = { limit: 5, windowMs: 60_000 }
+
+const ipLimiter = createRateLimiter(RATE_LIMIT)
+const userLimiter = createRateLimiter(RATE_LIMIT)
+
 export default defineEventHandler(async (event) => {
+  function rejectTooLarge() {
+    setResponseStatus(event, 413)
+
+    return { error: 'Request body too large', success: false }
+  }
+
+  function rejectRateLimited(retryAfter: number) {
+    setResponseStatus(event, 429)
+    setHeader(event, 'Retry-After', retryAfter)
+
+    return { error: 'Too many requests', success: false }
+  }
+
   const config = getGitHubConfig()
 
   if (!config.token) {
@@ -7,12 +25,35 @@ export default defineEventHandler(async (event) => {
     return { error: 'GitHub token not configured', success: false }
   }
 
+  const ip = getRequestHeader(event, 'x-nf-client-connection-ip') ?? getRequestIP(event) ?? 'unknown'
+  const ipRetryAfter = ipLimiter.consume(ip)
+
+  if (ipRetryAfter > 0) {
+    return rejectRateLimited(ipRetryAfter)
+  }
+
+  if (Number(getRequestHeader(event, 'content-length')) > MAX_BODY_BYTES) {
+    return rejectTooLarge()
+  }
+
+  const rawBody = await readRawBody(event, false).catch(() => undefined)
+
+  if (rawBody && rawBody.byteLength > MAX_BODY_BYTES) {
+    return rejectTooLarge()
+  }
+
   const parsed = submitResultsSchema.safeParse(await readBody(event).catch(() => undefined))
 
   if (!parsed.success) {
     setResponseStatus(event, 400)
 
     return { error: 'Invalid request body', success: false }
+  }
+
+  const userRetryAfter = userLimiter.consume(parsed.data.userId)
+
+  if (userRetryAfter > 0) {
+    return rejectRateLimited(userRetryAfter)
   }
 
   try {

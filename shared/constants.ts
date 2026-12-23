@@ -1,3 +1,5 @@
+export const DATA_BRANCH = 'data'
+
 export const MAX_ATTEMPTS = 5
 
 export const MIN_CONFIDENCE = 50

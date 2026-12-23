@@ -1,4 +1,4 @@
-import { RESULTS_FOLDER } from '../../shared/constants'
+import { DATA_BRANCH, RESULTS_FOLDER } from '../../shared/constants'
 import type { QuizResult } from '../../shared/types'
 
 import type { SubmitResults } from './validation'
@@ -9,9 +9,8 @@ interface GitHubConfig {
   token: string | undefined
 }
 
-interface GitHubFile {
-  content: string
-  sha: string
+interface GitHubCommit {
+  tree: { sha: string }
 }
 
 interface GitHubDirectoryEntry {
@@ -19,6 +18,15 @@ interface GitHubDirectoryEntry {
   name: string
   type: string
 }
+
+interface GitHubObject {
+  sha: string
+}
+
+type GitHubClient = ReturnType<typeof createClient>
+
+const MAX_WRITE_ATTEMPTS = 5
+const RETRY_BASE_DELAY_MS = 100
 
 export function getGitHubConfig(): GitHubConfig {
   return {
@@ -32,33 +40,12 @@ export function getResultsFilePath(userId: string) {
   return `${RESULTS_FOLDER}/${userId}.json`
 }
 
-export function encodeResults(results: readonly QuizResult[]) {
-  return Buffer.from(JSON.stringify(results, undefined, 2)).toString('base64')
+export function serializeResults(results: readonly QuizResult[]) {
+  return JSON.stringify(results, undefined, 2)
 }
 
 export function decodeResults(content: string) {
   return JSON.parse(Buffer.from(content, 'base64').toString('utf8')) as QuizResult[]
-}
-
-export function createBranchName(userId: string, timestamp: number) {
-  return `results-${userId}-${timestamp}`
-}
-
-export function createPullRequestText(
-  userId: string,
-  { avgConfidence, correct, estimate, percentage, total }: QuizResult,
-) {
-  return {
-    body: [
-      'Automated quiz result submission',
-      '',
-      `User: ${userId.slice(0, 8)}...`,
-      `Score: ${correct}/${total}`,
-      `Average Confidence: ${avgConfidence.toFixed(1)}%`,
-      `Estimate: ${estimate}`,
-    ].join('\n'),
-    title: `Quiz Results: ${correct}/${total} correct (${percentage.toFixed(1)}%)`,
-  }
 }
 
 function createClient({ owner, repository, token }: GitHubConfig) {
@@ -71,7 +58,7 @@ function createClient({ owner, repository, token }: GitHubConfig) {
 
   return {
     get: (path: string) => fetch(`${baseUrl}/${path}`, { headers }),
-    send: (path: string, method: 'POST' | 'PUT', body: unknown) =>
+    send: (path: string, method: 'PATCH' | 'POST', body: unknown) =>
       fetch(`${baseUrl}/${path}`, {
         body: JSON.stringify(body),
         headers: { ...headers, 'Content-Type': 'application/json' },
@@ -86,7 +73,10 @@ export async function fetchAllResults(config: GitHubConfig) {
   }
 
   try {
-    const response = await createClient(config).get(`contents/${RESULTS_FOLDER}`)
+    const client = createClient(config)
+    // Downloads from a branch URL are cached by GitHub, downloads from a commit URL are always current.
+    const headSha = await getDataBranchSha(client)
+    const response = await client.get(`contents/${RESULTS_FOLDER}?ref=${headSha}`)
 
     if (!response.ok) {
       return []
@@ -118,57 +108,102 @@ export async function fetchAllResults(config: GitHubConfig) {
   }
 }
 
-export async function submitResults(config: GitHubConfig, { results, userId }: SubmitResults) {
+export async function submitResults(config: GitHubConfig, submission: SubmitResults) {
   const client = createClient(config)
+
+  for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
+    if (await commitResults(client, submission)) {
+      return
+    }
+
+    if (attempt < MAX_WRITE_ATTEMPTS) {
+      await waitWithJitter(RETRY_BASE_DELAY_MS * 2 ** attempt)
+    }
+  }
+
+  throw new Error(`Failed to update the ${DATA_BRANCH} branch after ${MAX_WRITE_ATTEMPTS} attempts`)
+}
+
+async function commitResults(client: GitHubClient, { results, userId }: SubmitResults) {
   const filePath = getResultsFilePath(userId)
+  const headSha = await getDataBranchSha(client)
+  const [commitResponse, existingResults] = await Promise.all([
+    client.get(`git/commits/${headSha}`),
+    getExistingResults(client, filePath, headSha),
+  ])
+  const { tree } = await parseResponse<GitHubCommit>(commitResponse, 'Failed to get the latest commit')
 
-  const existingResponse = await client.get(`contents/${filePath}`)
-  let existingResults: QuizResult[] = []
-  let sha: string | undefined
+  const newTree = await parseResponse<GitHubObject>(
+    await client.send('git/trees', 'POST', {
+      base_tree: tree.sha,
+      tree: [
+        {
+          content: serializeResults([...existingResults, ...results]),
+          mode: '100644',
+          path: filePath,
+          type: 'blob',
+        },
+      ],
+    }),
+    'Failed to create tree',
+  )
+  const newCommit = await parseResponse<GitHubObject>(
+    await client.send('git/commits', 'POST', {
+      message: `Add quiz results for user ${userId.slice(0, 8)}`,
+      parents: [headSha],
+      tree: newTree.sha,
+    }),
+    'Failed to create commit',
+  )
 
-  if (existingResponse.ok) {
-    const file = (await existingResponse.json()) as GitHubFile
-
-    sha = file.sha
-    existingResults = decodeResults(file.content)
-  }
-
-  const mainResponse = await client.get('git/refs/heads/main')
-
-  if (!mainResponse.ok) {
-    throw new Error('Failed to get main branch')
-  }
-
-  const mainSha = ((await mainResponse.json()) as { object: { sha: string } }).object.sha
-  const branchName = createBranchName(userId, Date.now())
-
-  const branchResponse = await client.send('git/refs', 'POST', { ref: `refs/heads/${branchName}`, sha: mainSha })
-
-  if (!branchResponse.ok) {
-    throw new Error('Failed to create branch')
-  }
-
-  const fileResponse = await client.send(`contents/${filePath}`, 'PUT', {
-    branch: branchName,
-    content: encodeResults([...existingResults, ...(results as QuizResult[])]),
-    message: `Add quiz results for user ${userId.slice(0, 8)}`,
-    ...(sha && { sha }),
+  const updateResponse = await client.send(`git/refs/heads/${DATA_BRANCH}`, 'PATCH', {
+    force: false,
+    sha: newCommit.sha,
   })
 
-  if (!fileResponse.ok) {
-    console.error('GitHub API Error:', await fileResponse.json())
-
-    throw new Error('Failed to update file')
+  // GitHub rejects an update that is not a fast-forward with 422, and a concurrent one with 409.
+  if (updateResponse.status === 409 || updateResponse.status === 422) {
+    return false
   }
 
-  const latest = results.at(-1) as QuizResult
-  const pullRequestResponse = await client.send('pulls', 'POST', {
-    base: 'main',
-    head: branchName,
-    ...createPullRequestText(userId, latest),
+  await parseResponse(updateResponse, `Failed to update the ${DATA_BRANCH} branch`)
+
+  return true
+}
+
+async function getDataBranchSha(client: GitHubClient) {
+  const { object } = await parseResponse<{ object: GitHubObject }>(
+    await client.get(`git/ref/heads/${DATA_BRANCH}`),
+    `Failed to get the ${DATA_BRANCH} branch`,
+  )
+
+  return object.sha
+}
+
+async function getExistingResults(client: GitHubClient, filePath: string, ref: string) {
+  const response = await client.get(`contents/${filePath}?ref=${ref}`)
+
+  if (response.status === 404) {
+    return []
+  }
+
+  const { content } = await parseResponse<{ content: string }>(response, 'Failed to get the existing results')
+
+  return decodeResults(content)
+}
+
+async function parseResponse<T>(response: Response, errorMessage: string) {
+  if (!response.ok) {
+    console.error('GitHub API Error:', response.status, await response.text())
+
+    throw new Error(errorMessage)
+  }
+
+  return (await response.json()) as T
+}
+
+function waitWithJitter(maxDelay: number) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, Math.random() * maxDelay)
   })
-
-  if (!pullRequestResponse.ok) {
-    console.error('Failed to create PR:', await pullRequestResponse.json())
-  }
 }
