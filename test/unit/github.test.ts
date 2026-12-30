@@ -70,7 +70,12 @@ describe('helpers', () => {
 })
 
 describe('fetchAllResults', () => {
-  const listingUrl = '/contents/results?ref=head-sha'
+  const listingUrl = '/git/trees/head-sha:results'
+  const rawUrl = 'https://raw.githubusercontent.com/owner/repository/head-sha/results'
+
+  function listing(...names: string[]) {
+    return json({ tree: names.map((path) => ({ path, type: 'blob' })), truncated: false })
+  }
 
   function stubGitHub(respond: (url: string) => Response) {
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
@@ -92,15 +97,17 @@ describe('fetchAllResults', () => {
   })
 
   test('collects the results of all json files', async () => {
-    stubGitHub((url) => {
+    const fetchMock = stubGitHub((url) => {
       if (url.endsWith(listingUrl)) {
-        return json([
-          { download_url: 'https://raw.example/a.json', name: 'a.json', type: 'file' },
-          { download_url: 'https://raw.example/b.json', name: 'b.json', type: 'file' },
-          { download_url: 'https://raw.example/readme.md', name: 'readme.md', type: 'file' },
-          { download_url: null, name: 'c.json', type: 'file' },
-          { download_url: 'https://raw.example/dir', name: 'dir.json', type: 'dir' },
-        ])
+        return json({
+          tree: [
+            { path: 'a.json', type: 'blob' },
+            { path: 'b.json', type: 'blob' },
+            { path: 'readme.md', type: 'blob' },
+            { path: 'dir.json', type: 'tree' },
+          ],
+          truncated: false,
+        })
       }
 
       return url.endsWith('a.json')
@@ -114,15 +121,35 @@ describe('fetchAllResults', () => {
     const results = await fetchAllResults(config)
 
     expect(results.map(({ correct }) => correct)).toEqual([7, 1, 2])
+    expect(fetchMock.mock.calls.slice(2).map(([url]) => url)).toEqual([`${rawUrl}/a.json`, `${rawUrl}/b.json`])
+  })
+
+  test('reads more than 1,000 files', async () => {
+    const names = Array.from({ length: 1001 }, (_, index) => `${index}.json`)
+
+    stubGitHub((url) => (url.endsWith(listingUrl) ? listing(...names) : json([result])))
+
+    expect(await fetchAllResults(config)).toHaveLength(1001)
+  })
+
+  test('reports a truncated listing', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    stubGitHub((url) =>
+      url.endsWith(listingUrl) ? json({ tree: [{ path: 'a.json', type: 'blob' }], truncated: true }) : json([result]),
+    )
+
+    expect(await fetchAllResults(config)).toEqual([result])
+    expect(consoleError).toHaveBeenCalledOnce()
   })
 
   test('sends the token to the GitHub API', async () => {
-    const fetchMock = stubGitHub(() => json([]))
+    const fetchMock = stubGitHub(() => listing())
 
     await fetchAllResults(config)
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.github.com/repos/owner/repository/contents/results?ref=head-sha',
+      'https://api.github.com/repos/owner/repository/git/trees/head-sha:results',
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer token' }) }),
     )
   })
@@ -137,11 +164,7 @@ describe('fetchAllResults', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     stubGitHub((url) => {
       if (url.endsWith(listingUrl)) {
-        return json([
-          { download_url: 'https://raw.example/ok.json', name: 'ok.json', type: 'file' },
-          { download_url: 'https://raw.example/broken.json', name: 'broken.json', type: 'file' },
-          { download_url: 'https://raw.example/missing.json', name: 'missing.json', type: 'file' },
-        ])
+        return listing('ok.json', 'broken.json', 'missing.json')
       }
 
       if (url.endsWith('broken.json')) {

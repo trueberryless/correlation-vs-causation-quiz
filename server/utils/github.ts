@@ -11,12 +11,6 @@ interface GitHubCommit {
   tree: { sha: string }
 }
 
-interface GitHubDirectoryEntry {
-  download_url: string | null
-  name: string
-  type: string
-}
-
 interface ResultsSubmission {
   results: QuizResult[]
   userId: string
@@ -24,6 +18,11 @@ interface ResultsSubmission {
 
 interface GitHubObject {
   sha: string
+}
+
+interface GitHubTree {
+  tree: { path: string; type: string }[]
+  truncated: boolean
 }
 
 type GitHubClient = ReturnType<typeof createClient>
@@ -79,24 +78,29 @@ export async function fetchAllResults(config: GitHubConfig) {
     const client = createClient(config)
     // Downloads from a branch URL are cached by GitHub, downloads from a commit URL are always current.
     const headSha = await getDataBranchSha(client)
-    const response = await client.get(`contents/${RESULTS_FOLDER}?ref=${headSha}`)
+    // The contents API stops at 1,000 files per folder, the trees API does not.
+    const response = await client.get(`git/trees/${headSha}:${RESULTS_FOLDER}`)
 
     if (!response.ok) {
       return []
     }
 
-    const files = ((await response.json()) as GitHubDirectoryEntry[]).filter(
-      ({ download_url, name, type }) => type === 'file' && name.endsWith('.json') && download_url,
-    )
+    const { tree, truncated } = (await response.json()) as GitHubTree
 
+    if (truncated) {
+      console.error(`GitHub truncated the listing of the \`${RESULTS_FOLDER}\` folder.`)
+    }
+
+    const folderUrl = `https://raw.githubusercontent.com/${config.owner}/${config.repository}/${headSha}/${RESULTS_FOLDER}`
+    const files = tree.filter(({ path, type }) => type === 'blob' && path.endsWith('.json'))
     const resultsPerFile = await Promise.all(
-      files.map(async ({ download_url, name }) => {
+      files.map(async ({ path }) => {
         try {
-          const fileResponse = await fetch(download_url!)
+          const fileResponse = await fetch(`${folderUrl}/${path}`)
 
           return fileResponse.ok ? ((await fileResponse.json()) as QuizResult[]) : []
         } catch (error) {
-          console.error(`Error fetching ${name}:`, error)
+          console.error(`Error fetching ${path}:`, error)
 
           return []
         }
