@@ -8,6 +8,7 @@ import {
   clampEstimate,
   createAnswer,
   createQuizResult,
+  scoreAnswers,
   selectQuestions,
 } from '../../shared/quiz'
 import type { Question } from '../../shared/types'
@@ -71,6 +72,21 @@ describe('createAnswer', () => {
 
   test('marks other answers as incorrect', () => {
     expect(createAnswer(createQuestion(7, true), false, 90).correct).toBe(false)
+  })
+})
+
+describe('scoreAnswers', () => {
+  test('scores every choice against its question', () => {
+    const quizQuestions = [createQuestion(1, true), createQuestion(2, false)]
+    const submitted = [
+      { confidence: 70, isCausal: true, questionId: 2 },
+      { confidence: 90, isCausal: true, questionId: 1 },
+    ]
+
+    expect(scoreAnswers(quizQuestions, submitted)).toEqual([
+      { confidence: 70, correct: false, questionId: 2 },
+      { confidence: 90, correct: true, questionId: 1 },
+    ])
   })
 })
 

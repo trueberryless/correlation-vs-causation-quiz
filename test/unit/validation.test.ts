@@ -1,23 +1,25 @@
 import { describe, expect, test } from 'vitest'
 
 import { MAX_BODY_BYTES, submitResultsSchema } from '../../server/utils/validation'
+import { questions } from '../../shared/questions'
 
-const result = {
-  answers: [{ confidence: 80, correct: true, questionId: 1 }],
-  avgConfidence: 80,
-  correct: 7,
-  estimate: 6,
-  percentage: 70,
-  timestamp: '2026-06-05T15:17:50.272Z',
-  total: 10,
+const causal = questions.filter(({ is_causal }) => is_causal)
+const correlation = questions.filter(({ is_causal }) => !is_causal)
+const answers = [...causal.slice(0, 5), ...correlation.slice(0, 5)].map(({ id }) => ({
+  confidence: 80,
+  isCausal: true,
+  questionId: id,
+}))
+const body = { answers, estimate: 6, userId: 'V1StGXR8_Z5jdHi6B-myT' }
+
+function replaceFirstAnswer(answer: object) {
+  return { ...body, answers: [{ ...answers[0]!, ...answer }, ...answers.slice(1)] }
 }
-const body = { results: [result], userId: 'V1StGXR8_Z5jdHi6B-myT' }
 
 describe('MAX_BODY_BYTES', () => {
   test('leaves room for a complete quiz', () => {
-    const answer = { confidence: 100, correct: false, questionId: 1000 }
-    const answers = Array.from({ length: 10 }, () => answer)
-    const submission = { results: [{ ...result, answers }], userId: 'x'.repeat(40) }
+    const longest = answers.map((answer) => ({ ...answer, confidence: 100, isCausal: false }))
+    const submission = { ...body, answers: longest, userId: 'x'.repeat(40) }
 
     expect(submitResultsSchema.safeParse(submission).success).toBe(true)
     expect(Buffer.byteLength(JSON.stringify(submission))).toBeLessThan(MAX_BODY_BYTES / 2)
@@ -27,6 +29,12 @@ describe('MAX_BODY_BYTES', () => {
 describe('submitResultsSchema', () => {
   test('accepts a valid submission', () => {
     expect(submitResultsSchema.safeParse(body).success).toBe(true)
+  })
+
+  test('drops scores sent by the browser', () => {
+    const parsed = submitResultsSchema.parse({ ...replaceFirstAnswer({ correct: true }), correct: 10 })
+
+    expect(parsed).toEqual(body)
   })
 
   test('accepts uuids as user ids', () => {
@@ -46,22 +54,18 @@ describe('submitResultsSchema', () => {
   })
 
   test.each([
-    ['no results', { ...body, results: [] }],
-    ['more than one result', { ...body, results: [result, result] }],
-    ['a missing user id', { results: [result] }],
-    ['a score above the total', { ...body, results: [{ ...result, correct: 11 }] }],
-    ['a negative score', { ...body, results: [{ ...result, correct: -1 }] }],
-    [
-      'a confidence below 50',
-      { ...body, results: [{ ...result, answers: [{ confidence: 10, correct: true, questionId: 1 }] }] },
-    ],
-    [
-      'too many answers',
-      { ...body, results: [{ ...result, answers: Array.from({ length: 11 }, () => result.answers[0]) }] },
-    ],
-    ['an invalid timestamp', { ...body, results: [{ ...result, timestamp: 'yesterday' }] }],
-    ['a percentage above 100', { ...body, results: [{ ...result, percentage: 150 }] }],
-    ['a non-numeric score', { ...body, results: [{ ...result, correct: '7' }] }],
+    ['no answers', { ...body, answers: [] }],
+    ['too few answers', { ...body, answers: answers.slice(1) }],
+    ['too many answers', { ...body, answers: [...answers, answers[0]] }],
+    ['a repeated question', replaceFirstAnswer({ questionId: answers[1]!.questionId })],
+    ['an unknown question', replaceFirstAnswer({ questionId: 100_000 })],
+    ['an unbalanced selection', replaceFirstAnswer({ questionId: correlation[5]!.id })],
+    ['a confidence below 50', replaceFirstAnswer({ confidence: 10 })],
+    ['a confidence above 100', replaceFirstAnswer({ confidence: 101 })],
+    ['a non-boolean choice', replaceFirstAnswer({ isCausal: 'yes' })],
+    ['an estimate above the number of questions', { ...body, estimate: 11 }],
+    ['a negative estimate', { ...body, estimate: -1 }],
+    ['a missing user id', { answers, estimate: 6 }],
     ['no body', undefined],
   ])('rejects %s', (_name, input) => {
     expect(submitResultsSchema.safeParse(input).success).toBe(false)

@@ -1,6 +1,6 @@
 import { MAX_CONFIDENCE, MIN_CONFIDENCE, QUESTIONS_PER_TYPE } from './constants'
 import { type Random, shuffle } from './random'
-import type { Answer, Question, QuizResult } from './types'
+import type { Answer, Question, QuizResult, SubmittedAnswer } from './types'
 
 export function selectQuestions(questions: readonly Question[], random: Random = Math.random) {
   const causal = shuffle(
@@ -17,6 +17,16 @@ export function selectQuestions(questions: readonly Question[], random: Random =
 
 export function createAnswer(question: Question, isCausal: boolean, confidence: number): Answer {
   return { confidence, correct: isCausal === question.is_causal, questionId: question.id }
+}
+
+export function scoreAnswers(questions: readonly Question[], submitted: readonly SubmittedAnswer[]): Answer[] {
+  const questionsById = new Map(questions.map((question) => [question.id, question]))
+
+  return submitted.flatMap(({ confidence, isCausal, questionId }) => {
+    const question = questionsById.get(questionId)
+
+    return question ? [createAnswer(question, isCausal, confidence)] : []
+  })
 }
 
 export function createQuizResult(

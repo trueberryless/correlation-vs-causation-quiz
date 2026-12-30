@@ -1,7 +1,7 @@
 import { MAX_ATTEMPTS, MIN_CONFIDENCE } from '#shared/constants'
 import { questions as allQuestions } from '#shared/questions'
-import { createAnswer, createQuizResult, selectQuestions } from '#shared/quiz'
-import type { Answer, Question, QuizResult } from '#shared/types'
+import { createQuizResult, scoreAnswers, selectQuestions } from '#shared/quiz'
+import type { Question, QuizResult, SubmittedAnswer } from '#shared/types'
 
 export type QuizStep = 'estimate' | 'intro' | 'quiz' | 'results'
 
@@ -14,7 +14,7 @@ export function useQuiz() {
   const step = ref<QuizStep>('intro')
   const questions = ref<Question[]>([])
   const currentIndex = ref(0)
-  const answers = ref<Answer[]>([])
+  const answers = ref<SubmittedAnswer[]>([])
   const estimate = ref(DEFAULT_ESTIMATE)
   const result = ref<QuizResult>()
   const isSubmitting = ref(false)
@@ -49,7 +49,7 @@ export function useQuiz() {
       return
     }
 
-    answers.value = [...answers.value, createAnswer(question, isCausal, confidence)]
+    answers.value = [...answers.value, { confidence, isCausal, questionId: question.id }]
 
     if (currentIndex.value < questions.value.length - 1) {
       currentIndex.value++
@@ -82,14 +82,21 @@ export function useQuiz() {
     isSubmitting.value = true
 
     const id = ensureUserId()
-    const quizResult = createQuizResult(answers.value, questions.value.length, estimate.value)
+    const quizResult = createQuizResult(
+      scoreAnswers(questions.value, answers.value),
+      questions.value.length,
+      estimate.value,
+    )
 
     result.value = quizResult
     saveLocally(id, quizResult)
     attemptsLeft.value = Math.max(0, attemptsLeft.value - 1)
 
     try {
-      await $fetch('/api/submit-results', { body: { results: [quizResult], userId: id }, method: 'POST' })
+      await $fetch('/api/submit-results', {
+        body: { answers: answers.value, estimate: quizResult.estimate, userId: id },
+        method: 'POST',
+      })
     } catch (error) {
       console.warn('Failed to submit the results:', error)
       hasSubmissionFailed.value = true

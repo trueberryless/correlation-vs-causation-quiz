@@ -1,8 +1,6 @@
 import { DATA_BRANCH, RESULTS_FOLDER } from '../../shared/constants'
 import type { QuizResult } from '../../shared/types'
 
-import type { SubmitResults } from './validation'
-
 interface GitHubConfig {
   owner: string
   repository: string
@@ -17,6 +15,11 @@ interface GitHubDirectoryEntry {
   download_url: string | null
   name: string
   type: string
+}
+
+interface ResultsSubmission {
+  results: QuizResult[]
+  userId: string
 }
 
 interface GitHubObject {
@@ -108,7 +111,7 @@ export async function fetchAllResults(config: GitHubConfig) {
   }
 }
 
-export async function submitResults(config: GitHubConfig, submission: SubmitResults) {
+export async function submitResults(config: GitHubConfig, submission: ResultsSubmission) {
   const client = createClient(config)
 
   for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
@@ -124,7 +127,7 @@ export async function submitResults(config: GitHubConfig, submission: SubmitResu
   throw new Error(`Failed to update the ${DATA_BRANCH} branch after ${MAX_WRITE_ATTEMPTS} attempts`)
 }
 
-async function commitResults(client: GitHubClient, { results, userId }: SubmitResults) {
+async function commitResults(client: GitHubClient, { results, userId }: ResultsSubmission) {
   const filePath = getResultsFilePath(userId)
   const headSha = await getDataBranchSha(client)
   const [commitResponse, existingResults] = await Promise.all([

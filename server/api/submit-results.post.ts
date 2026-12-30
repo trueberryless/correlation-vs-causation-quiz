@@ -1,3 +1,7 @@
+import { QUESTIONS_PER_QUIZ } from '#shared/constants'
+import { questions } from '#shared/questions'
+import { createQuizResult, scoreAnswers } from '#shared/quiz'
+
 const RATE_LIMIT = { limit: 5, windowMs: 60_000 }
 
 const ipLimiter = createRateLimiter(RATE_LIMIT)
@@ -56,8 +60,11 @@ export default defineEventHandler(async (event) => {
     return rejectRateLimited(userRetryAfter)
   }
 
+  const { answers, estimate, userId } = parsed.data
+  const result = createQuizResult(scoreAnswers(questions, answers), QUESTIONS_PER_QUIZ, estimate)
+
   try {
-    await submitResults(config, parsed.data)
+    await submitResults(config, { results: [result], userId })
 
     return { message: 'Results submitted successfully', success: true }
   } catch (error) {
