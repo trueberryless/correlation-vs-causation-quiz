@@ -42,7 +42,7 @@ PUBLIC_REPO_OWNER=trueberryless
 PUBLIC_REPO_NAME=correlation-vs-causation-quiz
 ```
 
-The token is only used on the server. Requests are limited to 4 KB and validated with Zod: ten different questions (5 causal, 5 correlation) per request, an anonymous id of 10 to 40 characters (letters, digits, `_` and `-`) and the value ranges of the quiz. Each IP address and each anonymous id can submit 5 times per minute, counted in the memory of every server instance.
+The token is only used on the server. Requests are limited to 4 KB and validated with Zod: ten different questions (5 causal, 5 correlation) per request, an anonymous id of 10 to 40 characters (letters, digits, `_` and `-`) and the value ranges of the quiz. Each IP address and each anonymous id can submit 5 times per minute, counted in [Netlify Blobs](https://docs.netlify.com/build/data-and-storage/netlify-blobs/) so that all server instances share the limit. Submitting therefore needs Netlify or `pnpm dev`, not `pnpm preview`. The local Blobs server sends no ETags, so `pnpm dev` only accepts one submission per minute.
 
 ### Commands
 

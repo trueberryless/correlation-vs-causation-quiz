@@ -4,9 +4,6 @@ import { createQuizResult, scoreAnswers } from '#shared/quiz'
 
 const RATE_LIMIT = { limit: 5, windowMs: 60_000 }
 
-const ipLimiter = createRateLimiter(RATE_LIMIT)
-const userLimiter = createRateLimiter(RATE_LIMIT)
-
 export default defineEventHandler(async (event) => {
   function rejectTooLarge() {
     setResponseStatus(event, 413)
@@ -29,8 +26,9 @@ export default defineEventHandler(async (event) => {
     return { error: 'GitHub token not configured', success: false }
   }
 
+  const rateLimit = { ...RATE_LIMIT, secret: config.token }
   const ip = getRequestHeader(event, 'x-nf-client-connection-ip') ?? getRequestIP(event) ?? 'unknown'
-  const ipRetryAfter = ipLimiter.consume(ip)
+  const ipRetryAfter = await consumeRateLimit(`ip:${ip}`, rateLimit)
 
   if (ipRetryAfter > 0) {
     return rejectRateLimited(ipRetryAfter)
@@ -54,7 +52,7 @@ export default defineEventHandler(async (event) => {
     return { error: 'Invalid request body', success: false }
   }
 
-  const userRetryAfter = userLimiter.consume(parsed.data.userId)
+  const userRetryAfter = await consumeRateLimit(`user:${parsed.data.userId}`, rateLimit)
 
   if (userRetryAfter > 0) {
     return rejectRateLimited(userRetryAfter)

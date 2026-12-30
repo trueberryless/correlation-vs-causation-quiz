@@ -1,41 +1,56 @@
-interface RateLimiterOptions {
-  limit: number
-  windowMs: number
-}
+import { createHmac } from 'node:crypto'
 
-export function createRateLimiter({ limit, windowMs }: RateLimiterOptions) {
-  const windows = new Map<string, { count: number; resetAt: number }>()
+import { getStore } from '@netlify/blobs'
 
-  function removeExpired(now: number) {
-    for (const [key, { resetAt }] of windows) {
-      if (resetAt > now) {
-        return
+const MAX_WRITE_ATTEMPTS = 5
+const STORE_NAME = 'rate-limits'
+
+/** Counts a request and returns the seconds to wait, which is 0 when the request is allowed. */
+export async function consumeRateLimit(key: string, { limit, secret, windowMs }: RateLimitOptions, now = Date.now()) {
+  const store = getStore({ consistency: 'strong', name: STORE_NAME })
+  const currentWindow = Math.floor(now / windowMs)
+  const retryAfter = Math.ceil(((currentWindow + 1) * windowMs - now) / 1000)
+  const blobKey = `${currentWindow}/${createHmac('sha256', secret).update(key).digest('hex')}`
+
+  for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+    const entry = await store.getWithMetadata(blobKey, { type: 'json' })
+    const count = (entry?.data as number | undefined) ?? 0
+
+    if (count >= limit) {
+      return retryAfter
+    }
+
+    const { modified } = await store.setJSON(
+      blobKey,
+      count + 1,
+      entry?.etag ? { onlyIfMatch: entry.etag } : { onlyIfNew: true },
+    )
+
+    if (modified) {
+      if (!entry) {
+        await removePastWindows(store, currentWindow)
       }
 
-      windows.delete(key)
+      return 0
     }
   }
 
-  return {
-    /** Counts a request and returns the seconds to wait, which is 0 when the request is allowed. */
-    consume(key: string, now = Date.now()) {
-      removeExpired(now)
+  return retryAfter
+}
 
-      const current = windows.get(key)
+async function removePastWindows(store: ReturnType<typeof getStore>, currentWindow: number) {
+  try {
+    const { blobs } = await store.list()
+    const pastBlobs = blobs.filter(({ key }) => Number.parseInt(key, 10) < currentWindow)
 
-      if (!current) {
-        windows.set(key, { count: 1, resetAt: now + windowMs })
-
-        return 0
-      }
-
-      if (current.count >= limit) {
-        return Math.ceil((current.resetAt - now) / 1000)
-      }
-
-      current.count++
-
-      return 0
-    },
+    await Promise.all(pastBlobs.map(({ key }) => store.delete(key)))
+  } catch (error) {
+    console.error('Failed to remove past rate limits:', error)
   }
+}
+
+interface RateLimitOptions {
+  limit: number
+  secret: string
+  windowMs: number
 }
