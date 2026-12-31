@@ -14,6 +14,12 @@ export interface Answer {
   questionId: number
 }
 
+export interface SubmittedAnswer {
+  confidence: number
+  isCausal: boolean
+  questionId: number
+}
+
 export interface QuizResult {
   answers: Answer[]
   avgConfidence: number

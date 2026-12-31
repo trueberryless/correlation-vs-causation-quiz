@@ -1,57 +1,98 @@
-import { describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
-import { createRateLimiter } from '../../server/utils/rate-limit'
+import { consumeRateLimit } from '../../server/utils/rate-limit'
 
-describe('createRateLimiter', () => {
-  function createExhaustedLimiter() {
-    const limiter = createRateLimiter({ limit: 5, windowMs: 60_000 })
-    const waits = Array.from({ length: 5 }, () => limiter.consume('a', 0))
+const blobs = new Map<string, { data: unknown; etag: string }>()
+let writes = 0
+let hasCompetingWrite = false
 
-    expect(waits).toEqual([0, 0, 0, 0, 0])
+const store = {
+  delete: vi.fn(async (key: string) => void blobs.delete(key)),
+  getWithMetadata: vi.fn(async (key: string) => blobs.get(key) ?? null),
+  list: vi.fn(async () => ({ blobs: [...blobs.keys()].map((key) => ({ key })) })),
+  setJSON: vi.fn(async (key: string, data: unknown, condition: { onlyIfMatch?: string; onlyIfNew?: boolean }) => {
+    const current = blobs.get(key)
+    const modified = !hasCompetingWrite && (condition.onlyIfNew ? !current : current?.etag === condition.onlyIfMatch)
 
-    return limiter
+    if (modified) {
+      blobs.set(key, { data, etag: String(++writes) })
+    }
+
+    return { modified }
+  }),
+}
+
+vi.mock('@netlify/blobs', () => ({ getStore: () => store }))
+
+const options = { limit: 5, secret: 'secret', windowMs: 60_000 }
+
+async function consume(times: number, key = 'a', now = 0) {
+  const waits: number[] = []
+
+  for (let index = 0; index < times; index++) {
+    waits.push(await consumeRateLimit(key, options, now))
   }
 
-  test('blocks requests above the limit', () => {
-    const limiter = createExhaustedLimiter()
+  return waits
+}
 
-    expect(limiter.consume('a', 0)).toBe(60)
+describe('consumeRateLimit', () => {
+  beforeEach(() => {
+    blobs.clear()
+    hasCompetingWrite = false
   })
 
-  test('returns the remaining seconds of the window', () => {
-    const limiter = createExhaustedLimiter()
-
-    expect(limiter.consume('a', 45_500)).toBe(15)
-    expect(limiter.consume('a', 59_999)).toBe(1)
+  afterEach(() => {
+    vi.clearAllMocks()
+    vi.restoreAllMocks()
   })
 
-  test('allows requests again after the window', () => {
-    const limiter = createExhaustedLimiter()
-
-    expect(limiter.consume('a', 60_000)).toBe(0)
+  test('blocks requests above the limit', async () => {
+    expect(await consume(6)).toEqual([0, 0, 0, 0, 0, 60])
   })
 
-  test('does not extend the window with blocked requests', () => {
-    const limiter = createExhaustedLimiter()
+  test('returns the remaining seconds of the window', async () => {
+    await consume(5)
 
-    limiter.consume('a', 30_000)
-
-    expect(limiter.consume('a', 60_000)).toBe(0)
+    expect(await consume(1, 'a', 45_500)).toEqual([15])
+    expect(await consume(1, 'a', 59_999)).toEqual([1])
   })
 
-  test('counts every key separately', () => {
-    const limiter = createExhaustedLimiter()
+  test('allows requests again in the next window', async () => {
+    await consume(5)
 
-    expect(limiter.consume('b', 0)).toBe(0)
+    expect(await consume(1, 'a', 60_000)).toEqual([0])
   })
 
-  test('keeps active windows when others expire', () => {
-    const limiter = createRateLimiter({ limit: 1, windowMs: 60_000 })
+  test('counts every key separately', async () => {
+    await consume(5)
 
-    limiter.consume('a', 0)
-    limiter.consume('b', 30_000)
+    expect(await consume(1, 'b')).toEqual([0])
+  })
 
-    expect(limiter.consume('a', 60_000)).toBe(0)
-    expect(limiter.consume('b', 60_000)).toBe(30)
+  test('does not store the key in plain text', async () => {
+    await consume(1, 'ip:203.0.113.7')
+
+    expect([...blobs.keys()].join()).not.toContain('203.0.113.7')
+  })
+
+  test('removes the entries of past windows', async () => {
+    await consume(1, 'a')
+    await consume(1, 'b', 60_000)
+
+    expect(blobs.size).toBe(1)
+  })
+
+  test('allows the request when past entries cannot be removed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    store.list.mockRejectedValueOnce(new Error('offline'))
+
+    expect(await consume(1)).toEqual([0])
+  })
+
+  test('blocks requests that keep losing against concurrent writes', async () => {
+    hasCompetingWrite = true
+
+    expect(await consume(1)).toEqual([60])
   })
 })

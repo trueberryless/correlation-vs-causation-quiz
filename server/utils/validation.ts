@@ -1,28 +1,27 @@
 import { z } from 'zod'
 
-import { MAX_CONFIDENCE, MIN_CONFIDENCE, QUESTIONS_PER_QUIZ } from '../../shared/constants'
+import { MAX_CONFIDENCE, MIN_CONFIDENCE, QUESTIONS_PER_QUIZ, QUESTIONS_PER_TYPE } from '../../shared/constants'
+import { questions } from '../../shared/questions'
 
 export const MAX_BODY_BYTES = 4096
 
+const CAUSALITY_BY_QUESTION_ID = new Map(questions.map(({ id, is_causal }) => [id, is_causal]))
+
 const answerSchema = z.object({
   confidence: z.number().min(MIN_CONFIDENCE).max(MAX_CONFIDENCE),
-  correct: z.boolean(),
+  isCausal: z.boolean(),
   questionId: z.number().int().positive(),
 })
 
-const resultSchema = z.object({
-  answers: z.array(answerSchema).max(QUESTIONS_PER_QUIZ),
-  avgConfidence: z.number().min(0).max(MAX_CONFIDENCE),
-  correct: z.number().int().min(0).max(QUESTIONS_PER_QUIZ),
-  estimate: z.number().int().min(0).max(QUESTIONS_PER_QUIZ),
-  percentage: z.number().min(0).max(100),
-  timestamp: z.iso.datetime(),
-  total: z.number().int().min(1).max(QUESTIONS_PER_QUIZ),
-})
-
 export const submitResultsSchema = z.object({
-  results: z.array(resultSchema).min(1).max(1),
+  answers: z.array(answerSchema).length(QUESTIONS_PER_QUIZ).refine(isQuizSelection),
+  estimate: z.number().int().min(0).max(QUESTIONS_PER_QUIZ),
   userId: z.string().regex(/^[\w-]{10,40}$/),
 })
 
-export type SubmitResults = z.infer<typeof submitResultsSchema>
+function isQuizSelection(answers: readonly z.infer<typeof answerSchema>[]) {
+  const ids = new Set(answers.map(({ questionId }) => questionId))
+  const types = [...ids].map((id) => CAUSALITY_BY_QUESTION_ID.get(id))
+
+  return [true, false].every((isCausal) => types.filter((type) => type === isCausal).length === QUESTIONS_PER_TYPE)
+}
